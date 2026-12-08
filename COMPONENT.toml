@@ -1,0 +1,16 @@
+[component]
+name = "SigmaOS-grep"
+tier = 3
+stability = "beta"
+language = "rust"
+description = "Pattern search: grep/egrep/fgrep/rgrep with -i -n -v -r -l -c -w -x -A -B -C -F"
+upstream = []
+
+[contract]
+provides = ["sigmaos-grep","sigmaos-egrep","sigmaos-fgrep","sigmaos-rgrep"]
+depends_on = []
+
+[maturity]
+status = "Implemented"
+test_evidence = "cargo test"
+next_milestone = "runtime integration"
