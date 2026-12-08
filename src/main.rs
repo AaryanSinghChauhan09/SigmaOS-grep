@@ -3,7 +3,7 @@
 //! sigmaos-grep / egrep / fgrep / rgrep — pattern search.
 
 use std::env;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
