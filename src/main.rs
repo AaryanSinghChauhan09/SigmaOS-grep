@@ -9,9 +9,7 @@ use std::process::ExitCode;
 
 use sigmaos_grep::{collect_files, grep_files, Grep, GrepOpts};
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-grep [options] PATTERN [FILE|DIR]...\n\
+const USAGE: &str = "usage: sigmaos-grep [options] PATTERN [FILE|DIR]...\n\
          \x20 (no files: read stdin)\n\
          \x20 options:\n\
          \x20  -i  ignore case        -v  invert match\n\
@@ -20,9 +18,16 @@ fn usage() -> ! {
          \x20  -w  whole word         -x  whole line\n\
          \x20  -F  fixed string      -r/-R  recursive\n\
          \x20  -A N after-ctx        -B N before-ctx  -C N both\n\
-         \x20  -h  no filename       --hidden  include dotfiles"
-    );
+         \x20  -h  no filename       --hidden  include dotfiles";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn parse_ctx(args: &[String], i: &mut usize, which: &str) -> Option<usize> {
@@ -62,7 +67,7 @@ fn main() -> ExitCode {
     while i < argv.len() {
         let a = argv[i].as_str();
         match a {
-            "-h" | "--help" => usage(),
+            "-h" | "--help" => help(),
             "-i" | "--ignore-case" => opts.ignore_case = true,
             "-v" | "--invert-match" => opts.invert = true,
             "-n" | "--line-number" => opts.line_number = true,
