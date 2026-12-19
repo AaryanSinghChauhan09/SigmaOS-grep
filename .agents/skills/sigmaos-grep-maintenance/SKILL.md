@@ -1,6 +1,6 @@
 ---
 name: sigmaos-grep-maintenance
-description: Maintain SigmaOS-grep (system): Pattern search: grep/egrep/fgrep/rgrep with -i -n -v -r -l -c -w -x -A -B -C -F
+description: "Maintain SigmaOS-grep (system): Pattern search: grep/egrep/fgrep/rgrep with -i -n -v -r -l -c -w -x -A -B -C -F"
 ---
 
 # SigmaOS-grep Maintenance & Parity Skill
