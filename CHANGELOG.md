@@ -1,12 +1,12 @@
 # Changelog
 
-All notable changes to `SigmaOS-grep` are documented in this file.
+## Unreleased
 
-The format is based on Keep a Changelog, and this project adheres to
-Semantic Versioning for its component contract.
+### Fixed
 
-## [Unreleased]
+- --help prints usage to stdout and exits 0 (2026-12-15, `bf05b5c`)
+- fix unused import (2026-12-08, `43af199`)
 
-### Added
+### Changed
 
-- Initial SigmaOS component implementation: Pattern search: grep/egrep/fgrep/rgrep with -i -n -v -r -l -c -w -x -A -B -C -F.
+- regex search core with context/count/word modes (2026-12-08, `024a49b`)
