@@ -6,7 +6,7 @@ Pattern search: grep/egrep/fgrep/rgrep with -i -n -v -r -l -c -w -x -A -B -C -F
 
 SigmaOS-grep is a SigmaOS component. **Language:** rust · **Tier:** 3 · **Stability:** beta
 
-**Provides:** `sigmaos-grep` `sigmaos-egrep` `sigmaos-fgrep` `sigmaos-rgrep`
+**Provides:** `sigmaos-grep`, `sigmaos-egrep`, `sigmaos-fgrep`, `sigmaos-rgrep`
 
 **Depends on:** (none)
 
