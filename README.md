@@ -3,7 +3,7 @@
 - **Description:** Pattern search: grep/egrep/fgrep/rgrep with -i -n -v -r -l -c -w -x -A -B -C -F
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~567 non-empty LOC
-- **Tests:** none detected
+- **Tests:** inline/unit tests detected
 - **Provides:** `sigmaos-grep`, `sigmaos-egrep`, `sigmaos-fgrep`, `sigmaos-rgrep`
 
 ## CLI
