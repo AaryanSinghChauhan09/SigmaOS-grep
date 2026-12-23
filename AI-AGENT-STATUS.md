@@ -11,8 +11,8 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Implementation:** Rust — 2 source file(s), ~567 LOC + 1 shell script(s), ~79 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** no `tests/` dir · **CI workflows:** 1
-- **Last commit:** docs: normalize provides formatting to generator convention (2026-12-22)
-- **Working tree:** 3 uncommitted change(s)
+- **Last commit:** docs: add Debian-track readiness and maintenance notes to wiki (2026-12-23)
+- **Working tree:** clean
 
 ## Connection status
 
