@@ -1,6 +1,6 @@
 ## SigmaOS-grep
 
-- [Home](Home.md) — SigmaOS-grep Wiki
+- [Home](Home.md)
 - [grep_Wiki](grep_Wiki.md) — SigmaOS-grep Component Wiki
 
 ## Fleet
