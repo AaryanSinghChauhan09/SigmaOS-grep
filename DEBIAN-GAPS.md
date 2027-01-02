@@ -8,7 +8,7 @@
 - **`.deb` Builder (`scripts/build-deb.sh` / `debian/control`):** Present
 - **Registered in `SigmaOS-pkgs-deb` (`trixie-sigmaos`):** Yes
 - **`debian/` Packaging Metadata:** Present
-- **Tests (`tests/` or inline):** Missing
+- **Tests (`tests/` or inline):** Present
 - **CI Workflows (`.github/workflows/`):** Present
 - **Wiki Staging (`wiki/Home.md`):** Present
 - **Rust Memory Safety:** Enforced (`#![forbid(unsafe_code)]`)
@@ -17,7 +17,6 @@
 
 ## Gaps to Fill for Full Debian Distribution Parity
 
-- [ ] **Add AAA unit & integration tests:** Add `tests/*.rs` CLI/library tests covering normal paths, boundary values, and deterministic failure paths.
 - [ ] **Clean-room `piuparts` & `autopkgtest` (DEP-8):** Verify install -> upgrade -> purge lifecycle in a clean `debian:trixie` chroot (`piuparts`) and add `debian/tests/control` smoke tests.
 - [ ] **Reproducible build & multiarch parity:** Verify deterministic output with pinned `SOURCE_DATE_EPOCH` and cross-build parity for both `amd64` and `arm64`.
 
