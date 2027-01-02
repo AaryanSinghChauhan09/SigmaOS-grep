@@ -4,47 +4,50 @@
 //! Byte-oriented implementation modelled on GNU grep observable
 //! behaviour: line selection, context grouping with `--` separators,
 //! binary-file detection, `-c`/`-l`/`-L`/`-o`/`-m`/`-q` output modes,
-//! recursive traversal rules, and exit statuses 0/1/2.
+//! `-b`/`-n`/`-T`/`-Z`/`-z` field formatting, `--color` match
+//! highlighting, recursive traversal rules, and exit statuses 0/1/2.
 //!
 //! Pattern dialect note: matching uses the `regex` crate's bytes engine
-//! (ERE-like syntax). GNU BRE constructs (`\(`, `\{`, `\+`, `\?`, `\|`,
-//! backreferences) are translated for the default `-G` mode where
-//! expressible; constructs with no regex-crate equivalent (backrefs)
-//! remain a documented divergence.
+//! (ERE-like syntax). GNU BRE constructs (`\(`, `\{`, `\+`, `\?`, `\|`)
+//! are translated for the default `-G` mode where expressible;
+//! constructs with no regex-crate equivalent (backreferences) remain a
+//! documented divergence.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 use regex::bytes::{Regex, RegexBuilder};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// How to treat binary files (files containing NUL bytes).
+/// Colour output mode (`--color[=WHEN]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum BinaryMode {
-    /// Normal: report "binary file matches" on match.
+pub enum ColorMode {
+    /// Never highlight (default).
     #[default]
-    Normal,
-    /// `-a`/`--text`/`--binary-files=text`: treat as text.
-    Text,
-    /// `-I`/`--binary-files=without-match`: never match.
-    Ignore,
+    Never,
+    /// Highlight only when stdout is a terminal.
+    Auto,
+    /// Always highlight.
+    Always,
 }
 
 /// Search options.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct GrepOpts {
     /// `-i`/`--ignore-case`: case-insensitive matching.
     pub ignore_case: bool,
     /// `-v`/`--invert-match`: select non-matching lines.
     pub invert: bool,
-    /// `-n`/`--line-number`: prefix output lines with 1-based line numbers.
+    /// `-n`/`--line-number`: prefix each output line with 1-based line number.
     pub line_number: bool,
-    /// `-o`/`--only-matching`: print only matched spans.
+    /// `-b`/`--byte-offset`: print byte offset of each line.
+    pub byte_offset: bool,
+    /// `-o`/`--only-matching`: print only matched non-empty parts.
     pub only_matching: bool,
-    /// `-l`/`--files-with-matches`: print only filenames with matches.
+    /// `-l`/`--files-with-matches`: print only names of files with matches.
     pub files_with_matches: bool,
-    /// `-L`/`--files-without-match`: print only filenames without matches.
+    /// `-L`/`--files-without-match`: print only names of files without matches.
     pub files_without_match: bool,
     /// `-c`/`--count`: print only a count of selected lines per file.
     pub count_only: bool,
@@ -68,14 +71,24 @@ pub struct GrepOpts {
     pub with_filename: bool,
     /// `-h`/`--no-filename`: never print the filename.
     pub no_filename: bool,
-    /// `-a`/`--text`.
+    /// `-a`/`--text`/`--binary-files=text`.
     pub text: bool,
-    /// `-I`/`--binary-files=without-match` style ignore.
+    /// `-I`/`--binary-files=without-match`.
     pub ignore_binary: bool,
     /// `-r`/`--recursive` or `-R`/`--dereference-recursive`.
     pub recursive: bool,
     /// `-R`: follow symlinks encountered during traversal.
     pub dereference: bool,
+    /// `-z`/`--null-data`: NUL is the line delimiter.
+    pub null_data: bool,
+    /// `-Z`/`--null`: NUL after filenames instead of ':'/'\n'.
+    pub null_name: bool,
+    /// `-T`/`--initial-tab`: tab before text; numeric fields padded.
+    pub initial_tab: bool,
+    /// `--color[=WHEN]`.
+    pub color: ColorMode,
+    /// Context group separator; `None` = `--no-group-separator`.
+    pub group_separator: Option<Vec<u8>>,
     /// `--include=GLOB` basename filters (empty = all).
     pub include: Vec<String>,
     /// `--exclude=GLOB` basename filters.
@@ -84,7 +97,44 @@ pub struct GrepOpts {
     pub exclude_dir: Vec<String>,
 }
 
-/// Errors raised by pattern compilation or I/O.
+impl Default for GrepOpts {
+    fn default() -> Self {
+        GrepOpts {
+            ignore_case: false,
+            invert: false,
+            line_number: false,
+            byte_offset: false,
+            only_matching: false,
+            files_with_matches: false,
+            files_without_match: false,
+            count_only: false,
+            whole_word: false,
+            whole_line: false,
+            after: 0,
+            before: 0,
+            context: 0,
+            max_count: None,
+            quiet: false,
+            no_messages: false,
+            with_filename: false,
+            no_filename: false,
+            text: false,
+            ignore_binary: false,
+            recursive: false,
+            dereference: false,
+            null_data: false,
+            null_name: false,
+            initial_tab: false,
+            color: ColorMode::Never,
+            group_separator: Some(b"--".to_vec()),
+            include: Vec::new(),
+            exclude: Vec::new(),
+            exclude_dir: Vec::new(),
+        }
+    }
+}
+
+/// Pattern compilation or I/O error.
 #[derive(Debug)]
 pub enum GrepError {
     /// Pattern compilation failed.
@@ -219,7 +269,6 @@ fn bre_to_regex(pat: &str) -> String {
                 } else {
                     out.push_str("\\^");
                 }
-                // '^' does not end a "special" position for '*'.
                 prev_special = false;
                 i += 1;
             }
@@ -305,9 +354,22 @@ impl Grep {
         self.raw_match(line) != self.opts.invert
     }
 
-    /// Matching spans in a line (for -o; only meaningful pre-inversion).
+    /// Non-empty matching spans in a line (for -o; pre-inversion).
     pub fn matches<'a>(&self, line: &'a [u8]) -> Vec<&'a [u8]> {
-        self.re.find_iter(line).map(|m| m.as_bytes()).collect()
+        self.re
+            .find_iter(line)
+            .filter(|m| m.start() != m.end())
+            .map(|m| m.as_bytes())
+            .collect()
+    }
+
+    /// Non-empty match spans with positions (for --color).
+    fn match_spans(&self, line: &[u8]) -> Vec<(usize, usize)> {
+        self.re
+            .find_iter(line)
+            .filter(|m| m.start() != m.end())
+            .map(|m| (m.start(), m.end()))
+            .collect()
     }
 }
 
@@ -333,31 +395,30 @@ pub struct FileStats {
     pub quiet_hit: bool,
 }
 
-/// Result of searching one input "file" (real file or stdin buffer).
+/// An input "file" (real file or stdin buffer).
 pub enum Input<'a> {
-    /// A named file path (display name may differ from path).
+    /// A named file path plus its display name.
     File {
         /// Filesystem path to read.
         path: &'a Path,
-        /// Display name for output prefixes.
+        /// Display name for output headers.
         display: Vec<u8>,
     },
     /// stdin content already read.
     Stdin {
-        /// Display name for stdin output prefixes.
+        /// Display label for standard input.
         display: Vec<u8>,
     },
 }
 
 fn glob_match(pat: &str, name: &str) -> bool {
-    // fnmatch-style glob: *, ?, [...]
+    // fnmatch-style glob: *, ?, [...], backslash escapes.
     fn inner(p: &[u8], n: &[u8]) -> bool {
         if p.is_empty() {
             return n.is_empty();
         }
         match p[0] {
             b'*' => {
-                // collapse consecutive '*'
                 let mut i = 0;
                 while i < p.len() && p[i] == b'*' {
                     i += 1;
@@ -411,17 +472,10 @@ fn glob_match(pat: &str, name: &str) -> bool {
 fn name_allowed(opts: &GrepOpts, is_dir: bool, name: &[u8]) -> bool {
     let n = String::from_utf8_lossy(name).into_owned();
     if is_dir {
-        for g in &opts.exclude_dir {
-            if glob_match(g, &n) {
-                return false;
-            }
-        }
-        return true;
+        return !opts.exclude_dir.iter().any(|g| glob_match(g, &n));
     }
-    for g in &opts.exclude {
-        if glob_match(g, &n) {
-            return false;
-        }
+    if opts.exclude.iter().any(|g| glob_match(g, &n)) {
+        return false;
     }
     if !opts.include.is_empty() {
         return opts.include.iter().any(|g| glob_match(g, &n));
@@ -438,39 +492,98 @@ fn read_input(path: &Path) -> Result<Vec<u8>, String> {
     Ok(v)
 }
 
-/// Emit one output line through the caller's writer.
-#[allow(clippy::too_many_arguments)]
-fn emit_line(
-    out: &mut dyn Write,
-    prefix: Option<&[u8]>,
-    line_no: Option<usize>,
-    sep: u8,
-    text: &[u8],
-    opts: &GrepOpts,
-) -> io::Result<()> {
-    let mut first = true;
-    if let Some(p) = prefix {
-        out.write_all(p)?;
-        out.write_all(&[sep])?;
-        first = false;
-    }
-    let _ = first;
-    if let Some(n) = line_no {
-        if opts.line_number {
-            out.write_all(n.to_string().as_bytes())?;
-            out.write_all(&[sep])?;
-        }
-    }
-    out.write_all(text)?;
-    out.write_all(b"\n")
-}
-
-/// Format prefix parts for a file: `FILE` or `(standard input)`.
 fn display_name<'a>(input: &'a Input<'a>) -> &'a [u8] {
     match input {
         Input::File { display, .. } => display,
         Input::Stdin { display } => display,
     }
+}
+
+/// Decimal digit count (min 1) — the -T field width.
+fn dec_width(n: usize) -> usize {
+    n.to_string().len().max(1)
+}
+
+/// Write the match-highlight escape sequences around `text`.
+fn write_colored(out: &mut dyn Write, text: &[u8]) -> io::Result<()> {
+    out.write_all(b"\x1b[01;31m\x1b[K")?;
+    out.write_all(text)?;
+    out.write_all(b"\x1b[m\x1b[K")
+}
+
+/// Emit one output line: `[FILE<sep>][NUM<sep>][OFF<sep>]TEXT<term>`.
+///
+/// `sep` is `:` for selected lines, `-` for context lines. Under -T a
+/// tab is inserted before the text whenever any prefix field exists and
+/// numeric fields are right-aligned to `num_width`.
+#[allow(clippy::too_many_arguments)]
+fn emit_line(
+    out: &mut dyn Write,
+    g: &Grep,
+    prefix: Option<&[u8]>,
+    line_no: Option<usize>,
+    byte_off: Option<usize>,
+    sep: u8,
+    text: &[u8],
+    num_width: usize,
+    color_active: bool,
+    term: u8,
+) -> io::Result<()> {
+    let opts = &g.opts;
+    let mut any_prefix = false;
+    if let Some(p) = prefix {
+        out.write_all(p)?;
+        if opts.null_name {
+            out.write_all(&[0])?;
+        } else {
+            out.write_all(&[sep])?;
+        }
+        any_prefix = true;
+    }
+    if opts.line_number {
+        if let Some(n) = line_no {
+            let s = n.to_string();
+            if opts.initial_tab {
+                for _ in s.len()..num_width {
+                    out.write_all(b" ")?;
+                }
+            }
+            out.write_all(s.as_bytes())?;
+            out.write_all(&[sep])?;
+            any_prefix = true;
+        }
+    }
+    if opts.byte_offset {
+        if let Some(o) = byte_off {
+            let s = o.to_string();
+            if opts.initial_tab {
+                for _ in s.len()..num_width {
+                    out.write_all(b" ")?;
+                }
+            }
+            out.write_all(s.as_bytes())?;
+            out.write_all(&[sep])?;
+            any_prefix = true;
+        }
+    }
+    if opts.initial_tab && any_prefix {
+        out.write_all(b"\t")?;
+    }
+    if color_active && sep == b':' && !opts.invert {
+        // Highlight non-empty matches within the line.
+        let mut last = 0usize;
+        for (s, e) in g.match_spans(text) {
+            if s > last {
+                out.write_all(&text[last..s])?;
+            }
+            write_colored(out, &text[s..e])?;
+            last = e;
+        }
+        out.write_all(&text[last..])?;
+    } else {
+        out.write_all(text)?;
+    }
+    out.write_all(&[term])
 }
 
 /// Search one input's bytes. Returns stats; writes formatted output.
@@ -488,41 +601,53 @@ pub fn search_bytes(
 ) -> FileStats {
     let mut st = FileStats::default();
     let opts = &g.opts;
+    let term = if opts.null_data { 0 } else { b'\n' };
 
     // Binary detection: NUL byte anywhere (unless text mode).
-    let binary = data.contains(&0) && !opts.text;
+    let binary = data.contains(&0) && !opts.text && !opts.null_data;
     if binary && opts.ignore_binary {
         return st;
     }
 
-    // Split into lines on '\n'; keep '\r' and any other bytes.
+    // Split into lines on the delimiter; keep all other bytes.
     let mut lines: Vec<&[u8]> = Vec::new();
+    let mut offsets: Vec<usize> = Vec::new();
     let mut start = 0usize;
     for (i, &b) in data.iter().enumerate() {
-        if b == b'\n' {
+        if b == term {
             lines.push(&data[start..i]);
+            offsets.push(start);
             start = i + 1;
         }
     }
     if start < data.len() {
         lines.push(&data[start..]);
+        offsets.push(start);
     }
 
     let selected: Vec<bool> = lines.iter().map(|l| g.is_match(l)).collect();
     let any_selected = selected.iter().any(|&s| s);
     st.matched = any_selected;
 
-    if !any_selected {
-        // -L still needs to know "no selection"; handled by caller.
-        return st;
-    }
-
     if opts.quiet {
-        st.quiet_hit = true;
+        if any_selected {
+            st.quiet_hit = true;
+        }
         return st;
     }
 
-    // Effective selected count respecting -m.
+    if !any_selected {
+        // -L lists files with no selected lines.
+        if opts.files_without_match {
+            let name = display_name(input);
+            let mut msg = name.to_vec();
+            msg.push(if opts.null_name { 0 } else { b'\n' });
+            let _ = out.write_all(&msg);
+        }
+        return st;
+    }
+
+    // Effective selection respecting -m.
     let max = opts.max_count.unwrap_or(usize::MAX);
     let mut sel_count = 0usize;
     let mut eff_selected = vec![false; lines.len()];
@@ -542,34 +667,41 @@ pub fn search_bytes(
 
     let name = display_name(input);
     let prefix: Option<&[u8]> = if show_name { Some(name) } else { None };
+    let num_width = if opts.initial_tab {
+        dec_width(data.len())
+    } else {
+        0
+    };
+    let color_active = match opts.color {
+        ColorMode::Always => true,
+        ColorMode::Auto => std::io::stdout().is_terminal(),
+        ColorMode::Never => false,
+    };
 
     // File-level output modes.
     if opts.count_only {
         if show_name {
             let mut msg = name.to_vec();
-            msg.push(b':');
+            msg.push(if opts.null_name { 0 } else { b':' });
             msg.extend_from_slice(sel_count.to_string().as_bytes());
+            msg.push(term);
             let _ = out.write_all(&msg);
-            let _ = out.write_all(b"\n");
         } else {
             let _ = out.write_all(sel_count.to_string().as_bytes());
-            let _ = out.write_all(b"\n");
+            let _ = out.write_all(&[term]);
         }
         return st;
     }
     if opts.files_with_matches {
-        if let Some(p) = prefix {
-            let _ = out.write_all(p);
-            let _ = out.write_all(b"\n");
-        } else {
-            let _ = out.write_all(b"\n");
-        }
+        let mut msg = name.to_vec();
+        msg.push(if opts.null_name { 0 } else { term });
+        let _ = out.write_all(&msg);
         return st;
     }
 
     if binary {
-        // Binary file with a match: emit the diagnostic instead of lines
-        // (suppressed by -c/-l above; -o still reports it).
+        // Binary file with a match: diagnostic instead of line output
+        // (-c/-l/-L handled above; -o still reports it).
         let mut msg = prog.to_vec();
         msg.extend_from_slice(b": ");
         msg.extend_from_slice(name);
@@ -587,11 +719,15 @@ pub fn search_bytes(
                 for m in g.matches(l) {
                     let _ = emit_line(
                         out,
+                        g,
                         prefix,
                         opts.line_number.then_some(i + 1),
+                        opts.byte_offset.then_some(offsets[i]),
                         b':',
                         m,
-                        opts,
+                        num_width,
+                        color_active,
+                        term,
                     );
                 }
             }
@@ -606,11 +742,15 @@ pub fn search_bytes(
             if eff_selected[i] {
                 let _ = emit_line(
                     out,
+                    g,
                     prefix,
                     opts.line_number.then_some(i + 1),
+                    opts.byte_offset.then_some(offsets[i]),
                     b':',
                     l,
-                    opts,
+                    num_width,
+                    color_active,
+                    term,
                 );
             }
         }
@@ -637,18 +777,25 @@ pub fn search_bytes(
     let mut first_group = true;
     for (lo, hi) in groups {
         if !first_group {
-            let _ = out.write_all(b"--\n");
+            if let Some(sep) = &opts.group_separator {
+                let _ = out.write_all(sep);
+                let _ = out.write_all(&[term]);
+            }
         }
         first_group = false;
         for i in lo..=hi {
             let sep = if eff_selected[i] { b':' } else { b'-' };
             let _ = emit_line(
                 out,
+                g,
                 prefix,
                 opts.line_number.then_some(i + 1),
+                opts.byte_offset.then_some(offsets[i]),
                 sep,
                 lines[i],
-                opts,
+                num_width,
+                color_active && eff_selected[i],
+                term,
             );
         }
     }
@@ -682,16 +829,22 @@ pub fn search_file(
 
 /// Recursively collect files under `root` honouring -r/-R rules.
 ///
-/// `recursive` enables descent; `dereference` (-R) follows symlinks
-/// encountered during traversal. Command-line operands are always
-/// stat-followed by the caller before this runs.
-pub fn collect_files(root: &Path, opts: &GrepOpts) -> Vec<(PathBuf, Vec<u8>)> {
+/// `disp_prefix` is prepended to each entry's relative path to form the
+/// display name (e.g. "sub/" or "./" or "" for the implicit cwd).
+/// Returns (path, display-name) pairs in readdir order.
+pub fn collect_files(root: &Path, disp_prefix: &[u8], opts: &GrepOpts) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
-    collect_into(root, opts, &mut out);
+    collect_into(root, disp_prefix, opts, &mut Vec::new(), &mut out);
     out
 }
 
-fn collect_into(dir: &Path, opts: &GrepOpts, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+fn collect_into(
+    dir: &Path,
+    disp_prefix: &[u8],
+    opts: &GrepOpts,
+    rel: &mut Vec<u8>,
+    out: &mut Vec<(PathBuf, Vec<u8>)>,
+) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
@@ -703,24 +856,50 @@ fn collect_into(dir: &Path, opts: &GrepOpts, out: &mut Vec<(PathBuf, Vec<u8>)>) 
             Ok(t) => t,
             Err(_) => continue,
         };
-        if ft.is_dir() {
+        let is_link = ft.is_symlink();
+        // Under -R, resolve symlinks encountered during traversal.
+        let meta_is_dir = if is_link && opts.dereference {
+            fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false)
+        } else {
+            false
+        };
+        let meta_is_file = if is_link && opts.dereference {
+            fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false)
+        } else {
+            false
+        };
+        if ft.is_dir() || meta_is_dir {
             if !name_allowed(opts, true, nb) {
                 continue;
             }
-            collect_into(&p, opts, out);
+            let saved = rel.len();
+            if !rel.is_empty() {
+                rel.push(b'/');
+            }
+            rel.extend_from_slice(nb);
+            collect_into(&p, disp_prefix, opts, rel, out);
+            rel.truncate(saved);
         } else {
             // -r does not follow symlinks found during traversal; -R does.
-            let is_link = ft.is_symlink();
             if is_link && !opts.dereference {
                 continue;
             }
-            let is_file = if is_link {
-                fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false)
-            } else {
-                ft.is_file()
-            };
+            let is_file = if is_link { meta_is_file } else { ft.is_file() };
             if is_file && name_allowed(opts, false, nb) {
-                out.push((p.clone(), nb.to_vec()));
+                // Display = prefix + rel-path, '/'-joined, no double slash.
+                let mut disp: Vec<u8> = Vec::new();
+                if !disp_prefix.is_empty() {
+                    disp.extend_from_slice(disp_prefix);
+                    if !disp_prefix.ends_with(b"/") {
+                        disp.push(b'/');
+                    }
+                }
+                disp.extend_from_slice(rel);
+                if !rel.is_empty() {
+                    disp.push(b'/');
+                }
+                disp.extend_from_slice(nb);
+                out.push((p, disp));
             }
         }
     }
