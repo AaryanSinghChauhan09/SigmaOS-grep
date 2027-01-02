@@ -1,6 +1,7 @@
 ## SigmaOS-grep
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-grep — Development Plan
 - [grep_Wiki](grep_Wiki.md) — SigmaOS-grep Component Wiki
 
 ## Fleet
